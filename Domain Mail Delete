@@ -1,0 +1,148 @@
+/**
+ * ============================================================
+ *  Gmail — Delete Emails by Domain | Google Apps Script
+ * ============================================================
+ *  Pre-configured for your domains:
+ *    amazon.in, cred.club, axisbank.com, nobroker.in,
+ *    angelone.in, flipkart.com, zerodha.net, naukri.com
+ *
+ *  HOW TO SET UP:
+ *  1. Go to https://script.google.com/
+ *  2. Click "New project"
+ *  3. Paste this entire script, replacing existing code
+ *  4. Click ▶ Run → select "deleteEmailsByDomain"
+ *  5. Approve Gmail permissions when prompted
+ * ============================================================
+ */
+
+// ── Configuration ─────────────────────────────────────────────
+const DELETE_CONFIG = {
+
+  domainsToDelete: [
+    "amazon.in",
+    "cred.club",
+    "axisbank.com",
+    "nobroker.in",
+    "angelone.in",
+    "flipkart.com",
+    "zerodha.net",
+    "naukri.com",
+  ],
+
+  // true  = move to Trash (recoverable for 30 days) ✅ SAFE
+  // false = DELETE FOREVER ⚠️ cannot be undone
+  trashOnly: true,
+
+  // Also purge matching emails already sitting in Trash?
+  emptyTrashToo: false,
+
+  // Emails to process per batch (keep ≤200 to avoid timeout)
+  batchSize: 200,
+
+  // "anywhere" covers inbox, promotions, spam, etc.
+  searchScope: "anywhere",
+};
+// ──────────────────────────────────────────────────────────────
+
+
+/**
+ * Main — deletes emails from all configured domains.
+ */
+function deleteEmailsByDomain() {
+  const { domainsToDelete, trashOnly, emptyTrashToo, batchSize, searchScope } = DELETE_CONFIG;
+
+  Logger.log("🚀 Starting Gmail domain cleanup...\n");
+  Logger.log("Domains targeted: " + domainsToDelete.join(", "));
+  Logger.log("Mode: " + (trashOnly ? "Move to Trash (safe)" : "⚠️  PERMANENT DELETE") + "\n");
+
+  let totalDeleted = 0;
+
+  for (const domain of domainsToDelete) {
+    Logger.log(`\n🔍 Processing: @${domain}`);
+    const deleted = deleteDomain(domain, batchSize, trashOnly, searchScope);
+    totalDeleted += deleted;
+
+    if (emptyTrashToo) {
+      const trashed = GmailApp.search(`in:trash from:@${domain}`, 0, batchSize);
+      for (const thread of trashed) {
+        Gmail.Users.Threads.remove("me", thread.getId());
+      }
+      Logger.log(`  🗑️  Purged ${trashed.length} from Trash for @${domain}`);
+    }
+  }
+
+  Logger.log(`\n✅ All done! Total threads deleted: ${totalDeleted}`);
+}
+
+
+/**
+ * Deletes all threads from a single domain.
+ */
+function deleteDomain(domain, batchSize, trashOnly, searchScope) {
+  const scopePrefix = searchScope === "inbox" ? "in:inbox " : searchScope === "all" ? "in:all " : "";
+  const query = `${scopePrefix}from:@${domain}`;
+
+  let deleted = 0;
+
+  while (true) {
+    const threads = GmailApp.search(query, 0, batchSize);
+    if (threads.length === 0) break;
+
+    for (const thread of threads) {
+      try {
+        if (trashOnly) {
+          thread.moveToTrash();
+        } else {
+          Gmail.Users.Threads.remove("me", thread.getId());
+        }
+        deleted++;
+      } catch (e) {
+        Logger.log(`  ⚠️  Skipped a thread: ${e.message}`);
+      }
+    }
+
+    Logger.log(`  → ${deleted} threads processed for @${domain}`);
+    if (threads.length < batchSize) break;
+  }
+
+  Logger.log(`  ✅ @${domain} done — ${deleted} threads deleted.`);
+  return deleted;
+}
+
+
+/**
+ * Sets up a daily auto-delete trigger (runs at 2 AM every day).
+ * Useful to keep these domains permanently cleaned out.
+ */
+function setupAutoDeleteTrigger() {
+  removeTrigger("deleteEmailsByDomain");
+
+  ScriptApp.newTrigger("deleteEmailsByDomain")
+    .timeBased()
+    .everyDays(1)
+    .atHour(2)
+    .create();
+
+  Logger.log("✅ Auto-delete trigger set! Will run daily at 2 AM.");
+}
+
+
+/**
+ * Stops the daily auto-delete trigger.
+ */
+function stopAutoDelete() {
+  removeTrigger("deleteEmailsByDomain");
+  Logger.log("🛑 Auto-delete stopped.");
+}
+
+
+/**
+ * Helper to remove triggers by function name.
+ */
+function removeTrigger(functionName) {
+  for (const trigger of ScriptApp.getProjectTriggers()) {
+    if (trigger.getHandlerFunction() === functionName) {
+      ScriptApp.deleteTrigger(trigger);
+    }
+  }
+}
