@@ -1,0 +1,190 @@
+/**
+ * ============================================================
+ *  Gmail — Email Count by Root Domain | Google Apps Script
+ * ============================================================
+ *  Scans your Gmail and counts how many threads you have
+ *  from each sender domain, sorted highest to lowest.
+ *  Results are written to a Google Sheet automatically.
+ *
+ *  HOW TO RUN:
+ *  1. Go to https://script.google.com/ → New project
+ *  2. Paste this script, replacing existing code
+ *  3. Click ▶ Run → select "countEmailsByDomain"
+ *  4. Approve Gmail + Sheets permissions
+ *  5. Check the Google Sheet link in the Logs panel!
+ * ============================================================
+ */
+
+// ── Configuration ─────────────────────────────────────────────
+const COUNT_CONFIG = {
+  // Max threads to scan (increase for deeper scan, but slower)
+  maxEmails: 2000,
+
+  // Strip subdomains? true = mail.amazon.in → amazon.in
+  useRootDomain: true,
+
+  // Minimum emails from a domain to appear in results
+  minCount: 1,
+
+  // Write results to Google Sheet?
+  writeToSheet: true,
+
+  // Sheet title
+  sheetName: "Gmail Domain Report",
+};
+// ──────────────────────────────────────────────────────────────
+
+
+/**
+ * Main function — scans Gmail and counts emails per domain.
+ */
+function countEmailsByDomain() {
+  Logger.log("📬 Scanning Gmail for domain counts...\n");
+
+  const domainCounts = {};
+  const batchSize = 100; // GmailApp.search max per call is 500, use 100 for safety
+  let start = 0;
+  let totalScanned = 0;
+
+  while (totalScanned < COUNT_CONFIG.maxEmails) {
+    let threads;
+
+    try {
+      // Simple broad query — fetches ALL mail
+      threads = GmailApp.search("in:anywhere", start, batchSize);
+    } catch (e) {
+      Logger.log("⚠️ Search error: " + e.message);
+      break;
+    }
+
+    if (!threads || threads.length === 0) {
+      Logger.log("No more threads found at offset " + start);
+      break;
+    }
+
+    for (const thread of threads) {
+      try {
+        const messages = thread.getMessages();
+        if (!messages || messages.length === 0) continue;
+
+        const from = messages[0].getFrom(); // e.g. "Amazon <noreply@amazon.in>"
+        const domain = extractRootDomain(from);
+        if (!domain) continue;
+
+        domainCounts[domain] = (domainCounts[domain] || 0) + 1;
+      } catch (e) {
+        // skip unreadable threads silently
+      }
+    }
+
+    totalScanned += threads.length;
+    Logger.log("  Scanned " + totalScanned + " threads so far...");
+
+    if (threads.length < batchSize) break; // no more results
+    start += batchSize;
+  }
+
+  // Sort by count descending
+  const sorted = Object.entries(domainCounts)
+    .filter(([_, count]) => count >= COUNT_CONFIG.minCount)
+    .sort((a, b) => b[1] - a[1]);
+
+  // Log to console
+  Logger.log("\n📊 Results — " + sorted.length + " domains across " + totalScanned + " threads\n");
+  sorted.forEach(([domain, count], i) => {
+    Logger.log((i + 1) + ". " + domain + " → " + count);
+  });
+
+  if (sorted.length === 0) {
+    Logger.log("⚠️ No domains found. Check that your Gmail has emails and permissions are granted.");
+    return;
+  }
+
+  // Write to Google Sheet
+  if (COUNT_CONFIG.writeToSheet) {
+    writeToSheet(sorted, totalScanned);
+  }
+
+  Logger.log("\n✅ Done!");
+}
+
+
+/**
+ * Extracts root domain from a "From" header.
+ * "Amazon <noreply@mail.amazon.in>" → "amazon.in"
+ */
+function extractRootDomain(fromHeader) {
+  if (!fromHeader) return null;
+
+  const match = fromHeader.match(/@([\w.\-]+)/);
+  if (!match) return null;
+
+  let domain = match[1].toLowerCase().trim();
+
+  if (COUNT_CONFIG.useRootDomain) {
+    const parts = domain.split(".");
+    if (parts.length > 2) {
+      // Handle .co.in / .co.uk style ccSLDs
+      const ccSlds = ["co", "com", "net", "org", "gov", "edu", "ac"];
+      if (parts.length >= 3 && ccSlds.includes(parts[parts.length - 2])) {
+        domain = parts.slice(-3).join("."); // mail.amazon.co.in → amazon.co.in
+      } else {
+        domain = parts.slice(-2).join("."); // mail.amazon.in → amazon.in
+      }
+    }
+  }
+
+  return domain;
+}
+
+
+/**
+ * Writes results to a newly created Google Sheet.
+ */
+function writeToSheet(sorted, totalScanned) {
+  try {
+    const ss = SpreadsheetApp.create(COUNT_CONFIG.sheetName);
+    const sheet = ss.getActiveSheet();
+    sheet.setName("Domain Counts");
+
+    // Title
+    sheet.getRange("A1").setValue("Gmail Domain Email Count Report");
+    sheet.getRange("A1").setFontSize(14).setFontWeight("bold");
+    sheet.getRange("A2").setValue(
+      "Scanned: " + totalScanned + " threads | Generated: " + new Date().toLocaleString()
+    );
+    sheet.getRange("A2").setFontColor("#888888").setFontSize(10);
+
+    // Headers
+    sheet.getRange("A4:D4").setValues([["Rank", "Domain", "Email Count", "% of Total"]]);
+    sheet.getRange("A4:D4")
+      .setFontWeight("bold")
+      .setBackground("#4A90D9")
+      .setFontColor("#FFFFFF");
+
+    // Rows
+    const totalEmails = sorted.reduce((sum, [_, c]) => sum + c, 0);
+    const rows = sorted.map(([domain, count], i) => [
+      i + 1,
+      domain,
+      count,
+      ((count / totalEmails) * 100).toFixed(1) + "%",
+    ]);
+
+    sheet.getRange(5, 1, rows.length, 4).setValues(rows);
+
+    // Zebra striping
+    for (let i = 0; i < rows.length; i++) {
+      sheet.getRange(5 + i, 1, 1, 4)
+        .setBackground(i % 2 === 0 ? "#F0F4FF" : "#FFFFFF");
+    }
+
+    sheet.autoResizeColumns(1, 4);
+
+    Logger.log("\n📄 Sheet created → " + ss.getUrl());
+    Logger.log("   Open it in your Google Drive under 'My Drive'");
+
+  } catch (e) {
+    Logger.log("⚠️  Could not write to Sheet: " + e.message);
+  }
+}
